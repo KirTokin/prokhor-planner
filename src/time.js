@@ -49,6 +49,7 @@ export function sleepOf(state, date) {
   return {
     ...s,
     total: span(s.asleep || s.bed, s.wake),
+    inBed: span(s.bed || s.asleep, s.wake), // для учёта времени: от «лёг» до «проснулся»
     fallAsleep: s.bed && s.asleep ? span(s.bed, s.asleep) : 0,
   }
 }
@@ -65,12 +66,12 @@ export function daySummary(state, date, isToday) {
   }
   const sl = sleepOf(state, date)
   // Сон, отмеченный утром этого дня, считается только после полуночи
-  let sleepToday = sl ? Math.min(sl.total, toMin(sl.wake) ?? 0) : 0
+  let sleepToday = sl ? Math.min(sl.inBed, toMin(sl.wake) ?? 0) : 0
   // ...а то, что до полуночи, засчитывается в предыдущий день
   const next = new Date(date + 'T00:00')
   next.setDate(next.getDate() + 1)
   const nsl = sleepOf(state, next.toLocaleDateString('sv-SE'))
-  if (nsl) sleepToday += nsl.total - Math.min(nsl.total, toMin(nsl.wake) ?? 0)
+  if (nsl) sleepToday += nsl.inBed - Math.min(nsl.inBed, toMin(nsl.wake) ?? 0)
   const dayLen = isToday ? toMin(nowHHMM()) : 1440
   const lost = Math.max(0, dayLen - tracked - sleepToday)
   const useful = Object.entries(byCat).reduce((s, [c, m]) => s + (CATS[c]?.useful ? m : 0), 0)
