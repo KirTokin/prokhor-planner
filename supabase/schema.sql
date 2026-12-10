@@ -20,3 +20,6 @@ create policy "owner update" on public.planner_state
 -- Наблюдатель (чья почта указана в viewer_email) может только смотреть
 create policy "viewer select" on public.planner_state
   for select using (lower(viewer_email) = lower(auth.jwt() ->> 'email'));
+
+-- Права для вошедших пользователей (в новых проектах Supabase их нужно выдавать явно)
+grant select, insert, update on public.planner_state to authenticated;

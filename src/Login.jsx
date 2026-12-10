@@ -12,7 +12,7 @@ export default function Login() {
     setMsg('')
     const fn = mode === 'in' ? supabase.auth.signInWithPassword : supabase.auth.signUp
     const { error } = await fn.call(supabase.auth, { email, password })
-    if (error) setMsg(error.message)
+    if (error) setMsg(translate(error.message))
     else if (mode === 'up') setMsg('Готово! Если пришло письмо, подтверди почту и войди.')
   }
 
@@ -37,4 +37,15 @@ export default function Login() {
       </form>
     </div>
   )
+}
+
+function translate(m) {
+  const t = m.toLowerCase()
+  if (t.includes('invalid login')) return 'Неверная почта или пароль.'
+  if (t.includes('email not confirmed')) return 'Почта не подтверждена. Открой письмо от Supabase и перейди по ссылке.'
+  if (t.includes('rate limit')) return 'Слишком много попыток. Подожди немного или попроси выключить подтверждение почты в Supabase.'
+  if (t.includes('sending confirmation')) return 'База не смогла отправить письмо с подтверждением. Нужно выключить «Confirm email» в Supabase.'
+  if (t.includes('already registered')) return 'Такая почта уже зарегистрирована, нажми «Войти».'
+  if (t.includes('failed to fetch')) return 'Нет связи с базой. Проверь интернет.'
+  return m
 }
