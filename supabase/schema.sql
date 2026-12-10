@@ -4,6 +4,7 @@ create table if not exists public.planner_state (
   display_name text,
   viewer_email text,          -- почта того, кто может смотреть (например, старший брат)
   data jsonb not null default '{}'::jsonb,
+  version int not null default 0,  -- защита от затирания при одновременной правке
   updated_at timestamptz not null default now()
 );
 
@@ -38,3 +39,7 @@ grant execute on function public.is_admin() to authenticated;
 
 create policy "admin select" on public.planner_state
   for select using (public.is_admin());
+
+-- Админ может и править записи (например, исправить или дописать комментарий)
+create policy "admin update" on public.planner_state
+  for update using (public.is_admin()) with check (public.is_admin());

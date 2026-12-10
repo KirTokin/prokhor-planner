@@ -4,6 +4,7 @@ import { today, ymd } from '../storage'
 import ExerciseEditor from '../ExerciseEditor'
 
 export default function Day({ state, update, readOnly, date, setDate }) {
+  const [editing, setEditing] = useState(null)
   const isToday = date === today()
   const sum = daySummary(state, date, isToday)
   const entries = state.entries.filter((e) => e.date === date).sort((a, b) => toMin(a.start) - toMin(b.start))
@@ -29,19 +30,67 @@ export default function Day({ state, update, readOnly, date, setDate }) {
 
       <Summary sum={sum} />
       <Sleep state={state} update={update} readOnly={readOnly} date={date} />
-      {!readOnly && <AddEntry state={state} update={update} date={date} entries={entries} isToday={isToday} />}
+      {!readOnly && (
+        <AddEntry key={editing?.id ?? 'new'} state={state} update={update} date={date} entries={entries} isToday={isToday} editing={editing} done={() => setEditing(null)} />
+      )}
 
       <div className="card">
         <h2>Как прошёл день</h2>
         {entries.length === 0 && <p className="muted">Пока ничего не записано.</p>}
         <ul className="list">
-          {entries.map((e) => (
-            <EntryRow key={e.id} e={e} state={state} update={update} readOnly={readOnly} />
-          ))}
+          {timeline(state, date, entries, isToday).map((t) =>
+            t.gap ? (
+              <li key={t.key} className="gap">
+                <span className="dot" style={{ background: LOST_COLOR }} />
+                <span className="grow">
+                  🕳️ Не отмечено{' '}
+                  <span className="muted small">
+                    {t.start}–{t.end} · {fmt(t.min)}
+                  </span>
+                </span>
+              </li>
+            ) : t.sleep ? (
+              <li key={t.key}>
+                <span className="dot" style={{ background: SLEEP_COLOR }} />
+                <span className="grow">
+                  {t.label} <span className="muted small">{t.time}</span>
+                </span>
+              </li>
+            ) : (
+              <EntryRow key={t.e.id} e={t.e} state={state} update={update} readOnly={readOnly} onEdit={() => (setEditing(t.e), window.scrollTo({ top: 0, behavior: 'smooth' }))} />
+            )
+          )}
         </ul>
       </div>
     </section>
   )
+}
+
+const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`
+
+// Лента дня: от подъёма до отбоя (или до «сейчас»), с неотмеченными промежутками
+function timeline(state, date, entries, isToday) {
+  const out = []
+  const wake = toMin(state.sleep[date]?.wake)
+  const next = new Date(date + 'T00:00')
+  next.setDate(next.getDate() + 1)
+  const bed = toMin(state.sleep[ymd(next)]?.bed)
+  if (wake != null) out.push({ key: 'wake', sleep: true, label: '☀️ Проснулся', time: state.sleep[date].wake })
+  let cursor = wake ?? (entries.length ? toMin(entries[0].start) : null)
+  const pushGap = (to) => {
+    if (cursor != null && to - cursor >= 10) out.push({ key: 'gap' + cursor, gap: true, start: hhmm(cursor), end: hhmm(to), min: to - cursor })
+  }
+  for (const e of entries) {
+    const a = toMin(e.start)
+    pushGap(a)
+    out.push({ key: e.id, e })
+    const b = toMin(e.end)
+    cursor = Math.max(cursor ?? 0, b >= a ? b : 1440)
+  }
+  const end = isToday ? toMin(nowHHMM()) : bed != null && bed > 600 ? bed : entries.length || wake != null ? 1440 : null
+  if (end != null) pushGap(end)
+  if (!isToday && bed != null) out.push({ key: 'bed', sleep: true, label: '🌙 Лёг спать', time: state.sleep[ymd(next)].bed })
+  return out
 }
 
 function Summary({ sum }) {
@@ -118,28 +167,32 @@ function Sleep({ state, update, readOnly, date }) {
   )
 }
 
-function AddEntry({ state, update, date, entries, isToday }) {
+function AddEntry({ state, update, date, entries, isToday, editing, done }) {
   const lastEnd = entries.length ? entries[entries.length - 1].end : state.sleep[date]?.wake || ''
   const blank = () => ({ cat: '', start: lastEnd, end: isToday ? nowHHMM() : '', note: '', bookId: '', pages: '', exercises: [] })
-  const [f, setF] = useState(blank)
-  const [open, setOpen] = useState(false)
+  const [f, setF] = useState(() =>
+    editing ? { ...blank(), ...editing, bookId: editing.bookId ?? '', pages: editing.pages ?? '', exercises: editing.exercises ?? [] } : blank()
+  )
+  const [open, setOpen] = useState(!!editing)
   const reading = state.books.filter((b) => b.status !== 'done')
 
   const submit = (e) => {
     e.preventDefault()
     if (!f.cat || !f.start || !f.end) return
     update((s) => {
-      const entry = { id: uid(), date, cat: f.cat, start: f.start, end: f.end, note: f.note.trim() }
+      const entry = { id: editing?.id ?? uid(), date, cat: f.cat, start: f.start, end: f.end, note: f.note.trim() }
       if (f.cat === 'reading') {
         entry.bookId = f.bookId || null
         entry.pages = Number(f.pages) || 0
       }
       if (f.cat === 'sport') entry.exercises = f.exercises.filter((x) => x.name)
-      s.entries.push(entry)
+      if (editing) s.entries = s.entries.map((x) => (x.id === editing.id ? { ...x, ...entry } : x))
+      else s.entries.push(entry)
       return s
     })
     setF({ ...blank(), start: f.end, end: isToday ? nowHHMM() : '' })
     setOpen(false)
+    done()
   }
 
   if (!open)
@@ -151,7 +204,7 @@ function AddEntry({ state, update, date, entries, isToday }) {
 
   return (
     <form className="card stack" onSubmit={submit}>
-      <h2>Чем занимался?</h2>
+      <h2>{editing ? 'Изменить запись' : 'Чем занимался?'}</h2>
       <div className="chips">
         {Object.entries(CATS).map(([k, c]) => (
           <button
@@ -194,12 +247,18 @@ function AddEntry({ state, update, date, entries, isToday }) {
       {f.cat === 'sport' && <ExerciseEditor list={f.exercises} onChange={(exercises) => setF({ ...f, exercises })} />}
 
       <input
-        placeholder={f.cat === 'videos' || f.cat === 'games' ? 'Что смотрел / во что играл?' : 'Подробности (необязательно)'}
+        placeholder={
+          f.cat === 'videos' || f.cat === 'games' || f.cat === 'social'
+            ? 'Что смотрел / во что играл?'
+            : f.cat === 'road'
+              ? 'Откуда и куда ехал?'
+              : 'Что конкретно делал?'
+        }
         value={f.note}
         onChange={(e) => setF({ ...f, note: e.target.value })}
       />
       <div className="row">
-        <button type="button" onClick={() => setOpen(false)}>
+        <button type="button" onClick={() => (setOpen(false), done())}>
           Отмена
         </button>
         <button className="primary grow" disabled={!f.cat}>
@@ -210,7 +269,7 @@ function AddEntry({ state, update, date, entries, isToday }) {
   )
 }
 
-function EntryRow({ e, state, update, readOnly }) {
+function EntryRow({ e, state, update, readOnly, onEdit }) {
   const c = CATS[e.cat] ?? CATS.other
   const book = e.bookId ? state.books.find((b) => b.id === e.bookId) : null
   return (
@@ -242,6 +301,11 @@ function EntryRow({ e, state, update, readOnly }) {
         )}
         {e.note && <div className="muted small">{e.note}</div>}
       </div>
+      {!readOnly && (
+        <button className="icon" onClick={onEdit} title="Изменить">
+          ✎
+        </button>
+      )}
       {!readOnly && (
         <button
           className="icon"

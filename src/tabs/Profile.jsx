@@ -1,4 +1,4 @@
-export default function Profile({ meta, setMeta, session, readOnly, onSignOut }) {
+export default function Profile({ name, setName, session, onSignOut }) {
   return (
     <section>
       <div className="card stack">
@@ -6,7 +6,7 @@ export default function Profile({ meta, setMeta, session, readOnly, onSignOut })
         {session && <div className="muted small">Вход: {session.user.email}</div>}
         <label>
           Как тебя зовут
-          <input value={meta.display_name} disabled={readOnly} onChange={(e) => setMeta({ ...meta, display_name: e.target.value })} placeholder="Прохор" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Прохор" />
         </label>
         {session && <button onClick={onSignOut}>Выйти</button>}
       </div>

@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from './supabase'
-import { defaultState, loadLocal, loadRow, loadShared, saveLocal, saveRow, today } from './storage'
+import { Conflict, defaultState, isAdmin, loadAll, loadLocal, saveLocal, saveRow, today } from './storage'
 import Day from './tabs/Day'
 import Books from './tabs/Books'
 import Sport from './tabs/Sport'
@@ -16,18 +16,29 @@ const TABS = [
   { id: 'profile', label: 'Профиль', emoji: '👤' },
 ]
 
+const clone = (x) => structuredClone(x)
+const replay = (data, fns) => fns.reduce((s, fn) => fn(clone(s)), { ...defaultState(), ...(data ?? {}) })
+
 export default function App() {
   const [session, setSession] = useState(null)
   const [authReady, setAuthReady] = useState(!supabase)
-  const [state, setState] = useState(null)
-  const [meta, setMeta] = useState({ display_name: '', viewer_email: '' })
-  const [shared, setShared] = useState([]) // чужие планеры, открытые мне
-  const [viewing, setViewing] = useState(null) // user_id чужого планера или null (мой)
+  const [admin, setAdmin] = useState(false)
+  const [rows, setRows] = useState(null) // { userId: row из базы }
+  const [drafts, setDrafts] = useState({}) // { userId: данные с ещё не сохранёнными правками }
+  const [activeId, setActiveId] = useState(null)
+  const [localState, setLocalState] = useState(null) // режим без базы
   const [tab, setTab] = useState('day')
   const [date, setDate] = useState(today())
   const [syncStatus, setSyncStatus] = useState(supabase ? 'idle' : 'local')
-  const saveTimer = useRef(null)
-  const loaded = useRef(false)
+  const [notice, setNotice] = useState('')
+
+  const rowsRef = useRef({})
+  const pending = useRef({}) // { userId: [fn, ...] } — правки, ещё не записанные в базу
+  const nameRef = useRef({}) // { userId: новое имя }
+  const timers = useRef({})
+  const saving = useRef({})
+
+  const me = session?.user.id
 
   useEffect(() => {
     if (!supabase) return
@@ -39,77 +50,158 @@ export default function App() {
     return () => sub.subscription.unsubscribe()
   }, [])
 
+  const applyRows = useCallback((list) => {
+    const map = Object.fromEntries(list.map((r) => [r.user_id, r]))
+    rowsRef.current = map
+    setRows(map)
+    setDrafts((d) => {
+      const out = {}
+      for (const id of Object.keys(d)) if (pending.current[id]?.length) out[id] = replay(map[id]?.data, pending.current[id])
+      return out
+    })
+  }, [])
+
+  const refresh = useCallback(() => loadAll().then(applyRows), [applyRows])
+
+  // Первая загрузка
   useEffect(() => {
-    loaded.current = false
     if (!supabase) {
-      setState(loadLocal())
-      loaded.current = true
+      setLocalState(loadLocal())
       return
     }
-    if (!session) return
-    const uid = session.user.id
-    Promise.all([loadRow(uid), loadShared(uid)])
-      .then(([row, others]) => {
-        setState(row ? { ...defaultState(), ...row.data } : defaultState())
-        setMeta({ display_name: row?.display_name ?? '', viewer_email: row?.viewer_email ?? '' })
-        setShared(others)
+    if (!me) return
+    Promise.all([loadAll(), isAdmin()])
+      .then(([list, adm]) => {
+        applyRows(list)
+        setAdmin(adm)
+        const mine = list.find((r) => r.user_id === me)
+        const others = list.filter((r) => r.user_id !== me)
         // Админ без своих записей сразу видит планер брата
-        const mine = row?.data?.entries?.length ?? 0
-        if (others.length && !mine) setViewing(others[0].user_id)
-        loaded.current = true
+        setActiveId(adm && others.length && !mine?.data?.entries?.length ? others[0].user_id : me)
       })
-      .catch(() => {
+      .catch(() => setSyncStatus('error'))
+  }, [me, applyRows])
+
+  // Подтягивать свежие данные при возвращении на вкладку и раз в минуту
+  useEffect(() => {
+    if (!me) return
+    const tick = () => {
+      if (document.visibilityState !== 'visible') return
+      if (Object.values(pending.current).some((p) => p.length)) return
+      refresh().catch(() => {})
+    }
+    document.addEventListener('visibilitychange', tick)
+    window.addEventListener('focus', tick)
+    const t = setInterval(tick, 60000)
+    return () => {
+      document.removeEventListener('visibilitychange', tick)
+      window.removeEventListener('focus', tick)
+      clearInterval(t)
+    }
+  }, [me, refresh])
+
+  const save = useCallback(
+    async (id, retry = true) => {
+      if (saving.current[id]) {
+        timers.current[id] = setTimeout(() => save(id), 500)
+        return
+      }
+      const fns = pending.current[id] ?? []
+      const n = fns.length
+      const row = rowsRef.current[id]
+      const patch = { data: replay(row?.data, fns) }
+      if (id === me && nameRef.current[id] !== undefined) patch.display_name = nameRef.current[id].trim() || null
+      saving.current[id] = true
+      setSyncStatus('saving')
+      try {
+        const saved = await saveRow(id, row?.version ?? null, patch)
+        rowsRef.current = { ...rowsRef.current, [id]: saved }
+        setRows(rowsRef.current)
+        pending.current[id] = (pending.current[id] ?? []).slice(n)
+        if (patch.display_name !== undefined && nameRef.current[id]?.trim() === (saved.display_name ?? '')) delete nameRef.current[id]
+        setDrafts((d) => {
+          const out = { ...d }
+          if (pending.current[id].length) out[id] = replay(saved.data, pending.current[id])
+          else delete out[id]
+          return out
+        })
+        setSyncStatus('saved')
+        saving.current[id] = false
+      } catch (e) {
+        saving.current[id] = false
+        if (e instanceof Conflict && retry) {
+          // Кто-то успел сохранить раньше: берём свежие данные и накладываем свои правки поверх
+          await refresh()
+          setNotice('Данные только что обновились на другом устройстве. Твои правки добавлены поверх.')
+          return save(id, false)
+        }
         setSyncStatus('error')
-        setState(loadLocal())
-      })
-  }, [session])
+      }
+    },
+    [me, refresh]
+  )
 
-  // Автосохранение
-  useEffect(() => {
-    if (!state || !loaded.current) return
-    saveLocal(state)
-    if (!supabase || !session) return
+  const schedule = (id) => {
     setSyncStatus('saving')
-    clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => {
-      saveRow(session.user.id, {
-        data: state,
-        display_name: meta.display_name.trim() || null,
-        viewer_email: meta.viewer_email.trim().toLowerCase() || null,
-      })
-        .then(() => setSyncStatus('saved'))
-        .catch(() => setSyncStatus('error'))
-    }, 800)
-  }, [state, meta, session])
+    clearTimeout(timers.current[id])
+    timers.current[id] = setTimeout(() => save(id), 800)
+  }
 
-  // Обновлять чужой планер раз в минуту, пока смотрю его
+  // Режим без базы
   useEffect(() => {
-    if (!viewing || !session) return
-    const t = setInterval(() => loadShared(session.user.id).then(setShared).catch(() => {}), 60000)
-    return () => clearInterval(t)
-  }, [viewing, session])
+    if (localState) saveLocal(localState)
+  }, [localState])
 
   if (!authReady) return <div className="center">Загрузка…</div>
   if (supabase && !session) return <Login />
-  if (!state) return <div className="center">Загрузка…</div>
+  if (supabase && (!rows || !activeId))
+    return <div className="center">{syncStatus === 'error' ? 'Не удалось загрузить данные. Обнови страницу.' : 'Загрузка…'}</div>
+  if (!supabase && !localState) return <div className="center">Загрузка…</div>
 
-  const other = viewing ? shared.find((s) => s.user_id === viewing) : null
-  const shown = other ? { ...defaultState(), ...other.data } : state
-  const readOnly = !!other
-  const update = readOnly ? () => {} : (fn) => setState((s) => fn(structuredClone(s)))
-  const props = { state: shown, update, readOnly, date, setDate }
+  let shown, update, readOnly, title, others
+  if (!supabase) {
+    shown = localState
+    update = (fn) => setLocalState((s) => fn(clone(s)))
+    readOnly = false
+    title = 'Мой планер'
+    others = []
+  } else {
+    const row = rows[activeId]
+    shown = drafts[activeId] ?? replay(row?.data, [])
+    readOnly = activeId !== me && !admin
+    update = readOnly
+      ? () => {}
+      : (fn) => {
+          const id = activeId
+          pending.current[id] = [...(pending.current[id] ?? []), fn]
+          setDrafts((d) => ({ ...d, [id]: fn(clone(d[id] ?? replay(rowsRef.current[id]?.data, []))) }))
+          schedule(id)
+        }
+    const name = activeId === me ? (nameRef.current[me] ?? row?.display_name) : row?.display_name
+    title = name ? `Планер: ${name}` : activeId === me ? 'Мой планер' : 'Планер: без имени'
+    others = Object.values(rows).filter((r) => r.user_id !== me)
+  }
+
+  const viewingOther = supabase && activeId !== me
+  const props = { state: shown, update, readOnly, date, setDate, name: rows?.[activeId]?.display_name ?? '' }
+  const myName = nameRef.current[me] ?? rows?.[me]?.display_name ?? ''
 
   return (
     <div className="app">
       <header className="top">
         <div>
-          <h1>{other ? `Планер: ${other.display_name || 'без имени'}` : meta.display_name ? `Планер: ${meta.display_name}` : 'Мой планер'}</h1>
-          {other && <div className="muted small">Только просмотр · обновлено {new Date(other.updated_at).toLocaleString('ru-RU')}</div>}
+          <h1>{title}</h1>
+          {viewingOther && rows[activeId] && (
+            <div className="muted small">
+              {admin ? 'Ты админ: можешь смотреть и править' : 'Только просмотр'} · обновлено{' '}
+              {new Date(rows[activeId].updated_at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+            </div>
+          )}
         </div>
-        {shared.length > 0 && (
-          <select value={viewing ?? ''} onChange={(e) => setViewing(e.target.value || null)}>
-            <option value="">Мой планер</option>
-            {shared.map((s) => (
+        {others.length > 0 && (
+          <select value={activeId} onChange={(e) => setActiveId(e.target.value)}>
+            <option value={me}>Мой планер</option>
+            {others.map((s) => (
               <option key={s.user_id} value={s.user_id}>
                 {s.display_name || 'Без имени'}
               </option>
@@ -118,13 +210,28 @@ export default function App() {
         )}
       </header>
 
+      {notice && (
+        <div className="card notice" onClick={() => setNotice('')}>
+          {notice} <span className="muted small">(скрыть)</span>
+        </div>
+      )}
+
       <main>
         {tab === 'day' && <Day {...props} />}
         {tab === 'books' && <Books {...props} />}
         {tab === 'sport' && <Sport {...props} />}
         {tab === 'stats' && <Stats {...props} />}
         {tab === 'profile' && (
-          <Profile meta={meta} setMeta={setMeta} session={session} readOnly={readOnly} onSignOut={() => supabase.auth.signOut()} />
+          <Profile
+            name={myName}
+            setName={(v) => {
+              nameRef.current[me] = v
+              setRows({ ...rowsRef.current })
+              schedule(me)
+            }}
+            session={session}
+            onSignOut={() => supabase.auth.signOut()}
+          />
         )}
       </main>
 
@@ -132,7 +239,7 @@ export default function App() {
         {syncStatus === 'local' && 'Данные хранятся только в этом браузере (база не подключена)'}
         {syncStatus === 'saving' && 'Сохраняю…'}
         {syncStatus === 'saved' && 'Сохранено в облаке ✓'}
-        {syncStatus === 'error' && 'Не удалось синхронизировать, данные сохранены локально'}
+        {syncStatus === 'error' && 'Не удалось сохранить. Проверь интернет и обнови страницу.'}
       </footer>
 
       <nav className="tabs">

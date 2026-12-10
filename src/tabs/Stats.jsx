@@ -1,7 +1,10 @@
 import { CATS, daySummary, fmt, lastDays, shortDay, toMin } from '../time'
 import { today } from '../storage'
+import { useState } from 'react'
+import { buildReport } from '../report'
 
-export default function Stats({ state }) {
+export default function Stats({ state, name }) {
+  const [copied, setCopied] = useState('')
   const days = lastDays(7)
   const rows = days.map((d) => ({ d, s: daySummary(state, d, d === today()) }))
   const withData = rows.filter((r) => r.s.tracked > 0 || r.s.sleep > 0)
@@ -23,8 +26,33 @@ export default function Stats({ state }) {
   const catList = Object.entries(byCat).sort((a, b) => b[1] - a[1])
   const maxCat = catList[0]?.[1] || 1
 
+  const exportReport = async (n) => {
+    const text = buildReport(state, name, n)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(`Отчёт за ${n} дней скопирован. Вставь его в чат с Claude.`)
+    } catch {
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }))
+      a.download = `planner-${today()}.md`
+      a.click()
+      setCopied('Отчёт скачан файлом. Прикрепи его в чат с Claude.')
+    }
+  }
+
   return (
     <section>
+      <div className="card stack">
+        <h2>🤖 Отчёт для Claude</h2>
+        <p className="muted small">Весь распорядок по дням с комментариями, сном, книгами и спортом, одним текстом.</p>
+        <div className="row">
+          <button className="primary grow" onClick={() => exportReport(7)}>За неделю</button>
+          <button className="grow" onClick={() => exportReport(14)}>За 2 недели</button>
+          <button className="grow" onClick={() => exportReport(30)}>За месяц</button>
+        </div>
+        {copied && <p className="ok small">{copied}</p>}
+      </div>
+
       <h3>Последние 7 дней, в среднем за день</h3>
       <div className="grid">
         <Stat v={fmt(avg('useful'))} l="с пользой" cls="ok" />

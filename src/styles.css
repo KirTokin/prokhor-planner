@@ -105,3 +105,5 @@ table.days td { padding: 6px 4px; border-top: 1px solid var(--line); }
 .hbar .track > div { height: 100%; }
 .star { font-size: 1.3rem; color: #fbbf24; }
 input:disabled, textarea:disabled { opacity: 0.8; }
+.list li.gap { color: #a1a1aa; background: repeating-linear-gradient(135deg, transparent 0 6px, rgba(255,255,255,0.03) 6px 12px); }
+.notice { border-color: #fbbf24; font-size: 0.85rem; cursor: pointer; }

@@ -24,29 +24,42 @@ export function saveLocal(state) {
   localStorage.setItem(LOCAL_KEY, JSON.stringify(state))
 }
 
-export async function loadRow(userId) {
-  const { data, error } = await supabase
-    .from('planner_state')
-    .select('user_id, display_name, viewer_email, data')
-    .eq('user_id', userId)
-    .maybeSingle()
-  if (error) throw error
-  return data
-}
+const COLS = 'user_id, display_name, data, version, updated_at'
 
-export async function saveRow(userId, patch) {
-  const { error } = await supabase
-    .from('planner_state')
-    .upsert({ user_id: userId, ...patch, updated_at: new Date().toISOString() })
-  if (error) throw error
-}
-
-// Планеры, которые другие люди открыли мне для просмотра
-export async function loadShared(userId) {
-  const { data, error } = await supabase
-    .from('planner_state')
-    .select('user_id, display_name, data, updated_at')
-    .neq('user_id', userId)
+// Все планеры, которые мне видны: мой и (для админа) всех остальных
+export async function loadAll() {
+  const { data, error } = await supabase.from('planner_state').select(COLS)
   if (error) throw error
   return data ?? []
+}
+
+export async function isAdmin() {
+  const { data, error } = await supabase.rpc('is_admin')
+  return !error && data === true
+}
+
+export class Conflict extends Error {}
+
+// Сохранение с защитой от затирания: пишем, только если версия в базе та же,
+// что мы загрузили. Иначе кто-то (брат с другого устройства) уже поменял данные.
+export async function saveRow(userId, version, patch) {
+  const now = new Date().toISOString()
+  if (version == null) {
+    const { data, error } = await supabase
+      .from('planner_state')
+      .insert({ user_id: userId, ...patch, version: 1, updated_at: now })
+      .select(COLS)
+      .single()
+    if (error) throw error.code === '23505' ? new Conflict() : error
+    return data
+  }
+  const { data, error } = await supabase
+    .from('planner_state')
+    .update({ ...patch, version: version + 1, updated_at: now })
+    .eq('user_id', userId)
+    .eq('version', version)
+    .select(COLS)
+  if (error) throw error
+  if (!data.length) throw new Conflict()
+  return data[0]
 }
