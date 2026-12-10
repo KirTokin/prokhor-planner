@@ -53,6 +53,9 @@ export default function App() {
         setState(row ? { ...defaultState(), ...row.data } : defaultState())
         setMeta({ display_name: row?.display_name ?? '', viewer_email: row?.viewer_email ?? '' })
         setShared(others)
+        // Админ без своих записей сразу видит планер брата
+        const mine = row?.data?.entries?.length ?? 0
+        if (others.length && !mine) setViewing(others[0].user_id)
         loaded.current = true
       })
       .catch(() => {

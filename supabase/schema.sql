@@ -23,3 +23,18 @@ create policy "viewer select" on public.planner_state
 
 -- Права для вошедших пользователей (в новых проектах Supabase их нужно выдавать явно)
 grant select, insert, update on public.planner_state to authenticated;
+
+-- Администраторы сайта видят планеры всех пользователей (только просмотр).
+-- Свою почту добавь отдельно, этот запрос в репозиторий не кладём:
+--   insert into public.admins (email) values ('твоя@почта');
+create table if not exists public.admins (email text primary key);
+alter table public.admins enable row level security; -- напрямую таблицу никто не читает
+
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from public.admins where lower(email) = lower(auth.jwt() ->> 'email'))
+$$;
+grant execute on function public.is_admin() to authenticated;
+
+create policy "admin select" on public.planner_state
+  for select using (public.is_admin());
